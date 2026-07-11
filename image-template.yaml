@@ -1,0 +1,37 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Builds the Lambda MicroVM image ahead of time, so nothing needs to be built
+  live during the demo. Deploy after template.yaml and after the Dockerfile
+  zip has been uploaded to S3 (setup.sh handles both).
+
+Parameters:
+  BucketName:
+    Type: String
+  BuildRoleArn:
+    Type: String
+  CodeArtifactKey:
+    Type: String
+    Default: docker-context.zip
+
+Resources:
+
+  MicrovmImage:
+    Type: AWS::Lambda::MicrovmImage
+    Properties:
+      Name: demo-sandbox
+      Description: "Bare sandbox for the MicroVMs demo"
+      BaseImageArn: !Sub "arn:aws:lambda:${AWS::Region}:aws:microvm-image:al2023-1"
+      BaseImageVersion: "0"
+      BuildRoleArn: !Ref BuildRoleArn
+      CodeArtifact:
+        Uri: !Sub "s3://${BucketName}/${CodeArtifactKey}"
+      CpuConfigurations:
+        - Architecture: ARM_64
+          Resources:
+            - MinimumMemoryInMiB: 2048
+      Logging:
+        CloudWatch: {}
+
+Outputs:
+  ImageArn:
+    Value: !Ref MicrovmImage
