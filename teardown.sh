@@ -11,10 +11,14 @@ stack_exists() {
   aws cloudformation describe-stacks --stack-name "$1" --region "$REGION" >/dev/null 2>&1
 }
 
+image_state() {
+  aws lambda-microvms get-microvm-image --image-identifier "$IMAGE_ARN" --region "$REGION" \
+    --query 'state' --output text 2>/dev/null || echo "NONE"
+}
+
 image_exists() {
   local state
-  state=$(aws lambda-microvms get-microvm-image --image-identifier "$IMAGE_ARN" --region "$REGION" \
-    --query 'state' --output text 2>/dev/null || echo "NONE")
+  state=$(image_state)
   [ "$state" != "NONE" ] && [ "$state" != "DELETING" ]
 }
 
@@ -24,13 +28,22 @@ if ! stack_exists "$STACK_NAME" && ! image_exists; then
   exit 0
 fi
 
-echo ">> Checking for running MicroVMs (not CloudFormation-managed —"
-echo "   won't be cleaned up by this script)..."
-aws lambda-microvms list-microvms --region "$REGION" \
-  --query 'items[?state==`RUNNING` || state==`SUSPENDED`]' --output table || true
-echo ">> If any are listed above, terminate them first:"
-echo "   aws lambda-microvms terminate-microvm --microvm-identifier <id> --region $REGION"
-read -p ">> Press Enter once confirmed clear, or Ctrl+C to abort..."
+# Terminate any active MicroVMs automatically
+echo ">> Checking for active MicroVMs..."
+ACTIVE=$(aws lambda-microvms list-microvms --region "$REGION" \
+  --query 'items[?state==`RUNNING` || state==`SUSPENDED` || state==`SUSPENDING`].microvmId' \
+  --output text 2>/dev/null || true)
+
+if [ -n "$ACTIVE" ]; then
+  for ID in $ACTIVE; do
+    echo "   Terminating $ID..."
+    aws lambda-microvms terminate-microvm --microvm-identifier "$ID" --region "$REGION" || true
+  done
+  echo "   Waiting for MicroVMs to terminate..."
+  sleep 10
+else
+  echo "   No active MicroVMs found."
+fi
 
 if stack_exists "$STACK_NAME"; then
   BUCKET_NAME=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
@@ -39,9 +52,19 @@ else
   BUCKET_NAME=""
 fi
 
+# Delete image and wait for it to finish deleting
 if image_exists; then
   echo ">> [1/3] Deleting MicroVM image..."
   aws lambda-microvms delete-microvm-image --image-identifier "$IMAGE_ARN" --region "$REGION"
+  echo "   Waiting for image deletion..."
+  while true; do
+    STATE=$(image_state)
+    [ "$STATE" = "NONE" ] && break
+    [ "$STATE" = "DELETING" ] && sleep 10 && continue
+    echo "   Unexpected image state: $STATE — stopping wait."
+    break
+  done
+  echo "   Image deleted."
 else
   echo ">> [1/3] No image found — skipping."
 fi
